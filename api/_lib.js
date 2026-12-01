@@ -206,7 +206,22 @@ function cleanWatch(w) {
     highlights: (Array.isArray(w.highlights) ? w.highlights : []).slice(0, 8).map((h) => text(h, 120)).filter(Boolean),
     notes: text(w.notes, 1200),
     visual: cleanVisual(w.visual),
+    gallery: (Array.isArray(w.gallery) ? w.gallery : []).map(cleanImage).filter(Boolean).slice(0, 8),
+    log: (Array.isArray(w.log) ? w.log : []).slice(0, 20).map((e) => ({
+      date: text(e && e.date, 10), text: text(e && e.text, 160),
+    })).filter((e) => e.text),
+    checks: cleanChecks(w.checks),
+    soldAt: w.soldAt && !Number.isNaN(new Date(w.soldAt).getTime()) ? new Date(w.soldAt).toISOString() : '',
   };
+}
+
+function cleanChecks(c) {
+  const out = {};
+  if (!c || typeof c !== 'object') return out;
+  ['rate', 'amplitude', 'beatError', 'water', 'serial', 'papers'].forEach((k) => {
+    if (c[k] != null && c[k] !== '') out[k] = text(c[k], 40);
+  });
+  return out;
 }
 
 const photoIds = (list) => {
