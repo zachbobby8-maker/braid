@@ -82,6 +82,10 @@ export function normalizeWatch(w) {
     highlights: Array.isArray(w.highlights) ? w.highlights : [],
     notes: w.notes || '',
     visual: { ...DEFAULT_VISUAL, ...(w.visual && typeof w.visual === 'object' ? w.visual : {}) },
+    gallery: Array.isArray(w.gallery) ? w.gallery.filter((g) => typeof g === 'string' && g) : [],
+    log: Array.isArray(w.log) ? w.log.filter((e) => e && e.text) : [],
+    checks: w.checks && typeof w.checks === 'object' ? w.checks : {},
+    soldAt: w.soldAt || '',
   };
 }
 
@@ -272,4 +276,47 @@ export async function deleteInbox(id) {
   const r = await call(`/api/inbox?id=${encodeURIComponent(id)}`, { method: 'DELETE', auth: true });
   if (r.status === 401) throw coded('AUTH');
   if (!r.ok) throw coded('SAVE');
+}
+
+/* ---------- shop numbers: views, watchers, reviews (device-only copy in previews) ---------- */
+const LOCAL_STATS = 'bw.localStats';
+const emptyStats = () => ({ views: {}, watchers: {}, reviews: [] });
+
+export async function loadStats() {
+  if (hasDatabase()) {
+    try {
+      const r = await call('/api/stats', { timeoutMs: 10000 });
+      if (r.ok && r.data && r.data.ok) {
+        return { views: r.data.views || {}, watchers: r.data.watchers || {}, reviews: r.data.reviews || [] };
+      }
+    } catch { /* show the page without numbers */ }
+    return emptyStats();
+  }
+  const local = await kvGet(LOCAL_STATS);
+  return local && typeof local === 'object' ? { ...emptyStats(), ...local } : emptyStats();
+}
+
+export async function trackStat(id, event) {
+  if (hasDatabase()) {
+    try { await call('/api/stats', { method: 'POST', body: { id, event }, timeoutMs: 8000 }); } catch { /* not important */ }
+    return;
+  }
+  const s = await loadStats();
+  const bucket = event === 'view' ? s.views : s.watchers;
+  bucket[id] = Math.max(0, (Number(bucket[id]) || 0) + (event === 'unwatch' ? -1 : 1));
+  await kvSet(LOCAL_STATS, s);
+}
+
+export async function saveReviews(reviews) {
+  if (hasDatabase()) {
+    if (!net.token) throw coded('AUTH');
+    const r = await call('/api/stats', { method: 'PUT', body: { reviews }, auth: true });
+    if (r.status === 401) throw coded('AUTH');
+    if (!r.ok) throw coded('SAVE');
+    return (r.data && r.data.reviews) || reviews;
+  }
+  const s = await loadStats();
+  s.reviews = reviews;
+  if (!(await kvSet(LOCAL_STATS, s))) throw coded('SAVE');
+  return reviews;
 }
