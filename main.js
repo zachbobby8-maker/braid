@@ -9,13 +9,14 @@ import { initCheckout } from './checkout.js';
 import { initInbox, sendCopy } from './inbox.js';
 import { initFx } from './fx.js';
 import { initAtelier } from './atelier-upgrade.js';
-import { guessCountry } from './markets.js';
 import { withTimeout, safeInit, on, markReady, markFailed } from './boot.js';
 
 const CONDITIONS = ['box', 'unpolished', 'serviced', 'originalDial'];
 const STATUS_ORDER = ['available', 'hold', 'sold'];
 const KEYS = { theme: 'bw.theme', buyer: 'bw.buyer', currency: 'bw.currency' };
 const CLOCK_ICON = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>';
+// Extra shop features (extras.js) load after start-up; until then every hook quietly does nothing.
+let extras = new Proxy({}, { get: (_target, prop) => (prop === 'then' ? undefined : () => undefined) });
 
 const state = {
   cat: 'all', kind: 'all', query: '', availableOnly: false, admin: false, theme: 'vault',
@@ -133,10 +134,26 @@ function persist() {
   return saveQueue;
 }
 
+// Keeps the sold date for the sales dashboard.
+function withSoldDate(before, after) {
+  if (after.status === 'sold' && (!before || before.status !== 'sold')) return { ...after, soldAt: after.soldAt || new Date().toISOString() };
+  if (after.status !== 'sold' && after.soldAt) return { ...after, soldAt: '' };
+  return after;
+}
+
 async function patchWatch(id, patch) {
   const i = state.watches.findIndex((w) => w.id === id);
   if (i < 0) return;
-  state.watches[i] = { ...state.watches[i], ...patch };
+  const before = state.watches[i];
+  state.watches[i] = withSoldDate(before, { ...before, ...patch });
+  extras.onWatchChanged(before, state.watches[i]);
+  await persist();
+}
+
+async function replaceWatches(list) {
+  state.watches = list.map((w) => withSoldDate(findWatch(w.id), w));
+  render();
+  refreshActive();
   await persist();
 }
 
@@ -189,6 +206,7 @@ function render() {
     try { return cardHTML(w); } catch (err) { console.error('[braid] skipped a watch that could not be drawn', w && w.id, err); return ''; }
   }).join('');
   bindFallbacks(grid);
+  extras.afterRender(grid);
   grid.hidden = list.length === 0;
   $('emptyVault').hidden = !state.loaded || all.length > 0 || state.loadError;
   $('emptyAdd').hidden = !state.admin;
@@ -288,11 +306,12 @@ function openDrawer(id) {
   checkout.prepare(w, state.buyer);
   $('buyerNote').value = '';
   drawer.open($('drawerClose'));
+  extras.onOpen(w);
 }
 
 function refreshActive() {
   const w = state.active && findWatch(state.active);
-  if (w) fillDrawer(w);
+  if (w) { fillDrawer(w); extras.refreshPanel(); }
 }
 
 /* ---------- merchant hand-off ---------- */
@@ -390,8 +409,11 @@ let editReturn = '';
 
 async function saveWatch(watch, isNew) {
   const i = state.watches.findIndex((w) => w.id === watch.id);
-  if (i >= 0) state.watches[i] = watch;
-  else state.watches.push(watch);
+  const before = i >= 0 ? state.watches[i] : null;
+  const next = withSoldDate(before, watch);
+  if (i >= 0) state.watches[i] = next;
+  else state.watches.push(next);
+  extras.onWatchChanged(before, next);
   if (isNew) editReturn = watch.id;
   render();
   await persist();
@@ -468,6 +490,7 @@ function toggleAdmin(force) {
   $('copyLinksBtn').hidden = !window.miniappsAI;
   $('pasteLinksBtn').hidden = Boolean(window.miniappsAI);
   inbox.watch(state.admin);
+  extras.setAdmin(state.admin);
   render();
   refreshActive();
 }
@@ -511,86 +534,47 @@ function openSell() {
   });
 }
 
-function buildPartnerMessage(t, data, ticket) {
-  return formatRows([
-    [t('partnermsg.heading')], [RULE], [t('partnermsg.request'), ticket],
-    [t('partnermsg.store'), data.store], [t('partnermsg.owner'), data.owner], [t('partnermsg.where'), data.where],
-    [t('partnermsg.stock'), data.stockLabel], [t('partnermsg.volume'), data.volumeLabel],
-    [t('partnermsg.contact'), data.contact], [t('partnermsg.note'), data.note || t('partnermsg.noNote')],
-  ]);
-}
-
-function initPartner({ onClose } = {}) {
-  const form = $('ptForm');
-  const done = $('ptDone');
-  let message = '';
-  const overlay = createOverlay($('ptBackdrop'), $('ptModal'), { onClose });
-
-  function reset() {
-    message = '';
-    form.reset();
-    $('ptCountry').value = guessCountry();
-    form.hidden = false;
-    done.hidden = true;
-    $('ptInboxNote').hidden = true;
+// The store-owner form loads only when opened (store-form.js).
+let partner = null;
+async function openPartner() {
+  try {
+    if (!partner) {
+      const module = await import('./store-form.js');
+      partner = module.initStoreForm({ chatLinks, copyText, formatRows, ticketCode, RULE });
+    }
+    partner.open();
+  } catch (err) {
+    console.error('[braid] store form could not load', err);
+    toast(t('toast.sellUnavailable'));
   }
+}
 
-  form.addEventListener('submit', (e) => {
-    e.preventDefault();
-    const ticket = ticketCode('STO');
-    message = buildPartnerMessage(t, {
-      store: $('ptStore').value.trim(), owner: $('ptOwner').value.trim(),
-      where: `${$('ptCity').value.trim()}, ${t(`market.${$('ptCountry').value}`)}`,
-      stockLabel: t(`partner.stockOpt.${$('ptStock').value}`),
-      volumeLabel: t(`partner.volOpt.${$('ptVolume').value}`),
-      contact: $('ptContact').value.trim(), note: $('ptMessage').value.trim(),
-    }, ticket);
-    sendCopy($('ptInboxNote'), {
-      kind: 'partner', ticket, title: $('ptStore').value.trim(), contact: $('ptContact').value.trim(),
-      country: $('ptCountry').value, text: message,
+// Extra shop features: shortlist, compare, gallery, alerts, plans, reviews, concierge, dashboard.
+async function loadExtras() {
+  try {
+    const module = await import('./extras.js');
+    extras = module.initExtras({
+      getWatches: () => state.watches,
+      findWatch,
+      openWatch: openDrawer,
+      formatPrice: displayPrice,
+      fmtPrice,
+      patchWatch,
+      replaceWatches,
+      isAdmin: () => state.admin,
+      onAuthLost: () => { toast(t('toast.sessionEnded')); auth.signOut(); },
+      chatLinks,
+      copyText,
+      rerender: render,
+      usdRate: Number(CONFIG.usdToNgn) || 1550,
     });
-    const links = chatLinks(message);
-    $('ptWa').href = links.wa;
-    $('ptTg').href = links.tg;
-    $('ptTicket').textContent = `#${ticket}`;
-    $('ptSummary').textContent = message;
-    form.hidden = true;
-    done.hidden = false;
-    done.scrollIntoView({ block: 'nearest' });
-  });
-  $('ptTg').addEventListener('click', async () => { if (await copyText(message)) toast(t('toast.tgCopied')); });
-  $('ptCopy').addEventListener('click', async () => { toast(t((await copyText(message)) ? 'toast.copied' : 'toast.copyFailed')); });
-  $('ptAnother').addEventListener('click', () => { reset(); $('ptStore').focus(); });
-  $('ptClose').addEventListener('click', () => overlay.close());
-  return { open() { reset(); overlay.open($('ptStore')); }, close: overlay.close, isOpen: overlay.isOpen };
+    extras.setAdmin(state.admin);
+    render();
+    await extras.onLoaded();
+  } catch (err) {
+    console.error('[braid] extra features could not load', err);
+  }
 }
-
-const BRAND_KEYS = [
-  'rolex', 'omega', 'cartier', 'patek', 'audemars', 'vacheron', 'jaeger', 'tudor', 'grandSeiko',
-  'zenith', 'iwc', 'breguet', 'breitling', 'tagHeuer', 'longines', 'universalGeneve', 'kingSeiko', 'moser',
-  'lange', 'richardMille', 'fpJourne', 'mbf', 'urwerk', 'czapek', 'laurentFerrier', 'doxa', 'baltic', 'oris', 'nivada',
-];
-
-function initBrandBoard() {
-  const list = $('brandBoardList');
-  if (!list) return;
-  list.replaceChildren();
-  BRAND_KEYS.forEach((key, index) => {
-    const item = document.createElement('li');
-    item.className = 'brand-board__item';
-    item.style.setProperty('--brand-delay', `${index * 55}ms`);
-    const mark = document.createElement('span');
-    mark.className = 'brand-board__mark';
-    mark.setAttribute('aria-hidden', 'true');
-    mark.textContent = String(index + 1).padStart(2, '0');
-    const name = document.createElement('span');
-    name.textContent = t(`brands.${key}`);
-    item.append(mark, name);
-    list.append(item);
-  });
-}
-
-const partner = safeInit('store form', initPartner);
 
 /* ---------- wiring ---------- */
 function wire() {
@@ -617,8 +601,8 @@ function wire() {
   on('tabVault', 'click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
   on('tabSell', 'click', openSell);
   on('footerSell', 'click', openSell);
-  on('partnerOpen', 'click', () => partner.open());
-  on('footerPartner', 'click', () => partner.open());
+  on('partnerOpen', 'click', openPartner);
+  on('footerPartner', 'click', openPartner);
 
   on('themeBtn', 'click', () => {
     state.theme = state.theme === 'vault' ? 'archive' : 'vault';
@@ -667,7 +651,7 @@ async function boot() {
   applyTheme();
   render();
   initFx();
-  initBrandBoard();
+  import('./brand-board.js').then((m) => m.initBrandBoard()).catch((err) => console.error('[braid] brand list could not load', err));
   updateClock();
   setInterval(updateClock, 30000);
 
@@ -704,6 +688,7 @@ async function boot() {
   if (await withTimeout(auth.restore(), 10000, false)) toggleAdmin(true);
   else if (location.hash === '#admin') auth.open();
 
+  loadExtras();
   setInterval(pollRemote, 45000);
   document.addEventListener('visibilitychange', pollRemote);
 }
