@@ -14,7 +14,7 @@ const { db, dbReady, send, readBody, clientIp, isAdmin, underLimit } = require('
 
 const LIST = 'bw:inbox';
 const LIMIT_KEY = 'bw:in:';
-const KINDS = ['order', 'sell', 'partner'];
+const KINDS = ['order', 'sell', 'partner', 'alert', 'review'];
 const COUNTRIES = ['NG', 'ZA', 'KE', 'GH'];
 const KEEP = 300;
 const PER_HOUR = 15;
@@ -75,6 +75,7 @@ module.exports = async (req, res) => {
         title: clean(body.title, 120),
         contact: clean(body.contact, 120),
         country: COUNTRIES.includes(body.country) ? body.country : '',
+        watchId: clean(body.watchId, 40),
         text,
         at: new Date().toISOString(),
         done: false,
@@ -120,4 +121,3 @@ module.exports = async (req, res) => {
     return send(res, 500, { ok: false, error: 'server_error' });
   }
 };
-
