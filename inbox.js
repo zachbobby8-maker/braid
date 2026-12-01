@@ -2,14 +2,37 @@
 // Also exports sendCopy(), which the buyer forms call to leave a copy on the merchant's desk.
 import { $, t, esc, toast, createOverlay } from './dom.js';
 import * as backend from './backend.js';
-import { copyText, fmtDateTime } from './merchant.js';
 
-const KINDS = ['order', 'sell', 'partner'];
+const KINDS = ['order', 'sell', 'partner', 'alert', 'review'];
 const DIAL = { NG: '234', ZA: '27', KE: '254', GH: '233' };
 const POLL_MS = 60000;
 const OPEN_FIRST = 5;
 const EMAIL = /[^\s@]+@[^\s@]+\.[^\s@]+/;
 const HANDLE = /(?:^|[\s,;])@([A-Za-z][A-Za-z0-9_]{3,31})\b/;
+
+function fmtDateTime(input) {
+  const d = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(d.getTime())) return '';
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Africa/Lagos', month: 'short', day: 'numeric', year: 'numeric',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(d);
+    const get = (type) => parts.find((p) => p.type === type)?.value || '';
+    return `${get('month')} ${get('day')}, ${get('year')} • ${get('hour')}:${get('minute')} WAT`;
+  } catch { return d.toUTCString(); }
+}
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); return true; }
+  } catch { /* use the legacy path below */ }
+  try {
+    const ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;opacity:0;top:0;left:0'; document.body.appendChild(ta); ta.select();
+    const ok = document.execCommand('copy'); ta.remove(); return ok;
+  } catch { return false; }
+}
 
 // Buyer side: saves a copy of the message on the merchant's desk and tells the buyer.
 export async function sendCopy(noteEl, entry) {
